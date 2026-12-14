@@ -6,6 +6,7 @@ mod min_heap;
 mod operation;
 mod poll;
 mod protocol;
+mod signal;
 mod threadpool;
 mod zset;
 
@@ -14,6 +15,7 @@ use std::{
     io::{ErrorKind, Read, Write},
     net::{TcpListener, TcpStream},
     os::fd::{AsRawFd, RawFd},
+    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 
@@ -25,6 +27,7 @@ use crate::{
     key::TTLEntry,
     min_heap::MinHeap,
     poll::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, poll_fds},
+    signal::SHUTDOWN,
     threadpool::{ThreadPool, drop_value},
 };
 
@@ -63,21 +66,36 @@ impl Client {
 }
 
 fn main() -> std::io::Result<()> {
+    let bind_address =
+        std::env::var("REDIS_RS_BIND").unwrap_or_else(|_| "127.0.0.1:6969".to_string());
+    let (mut read_wake, _write_wake) = signal::setup()?;
     let mut connection_map: HashMap<RawFd, Client> = HashMap::new();
     let mut idles: VecDeque<(Instant, RawFd)> = VecDeque::new();
     let mut store = hash::HMap::new(4);
     let mut ttl_entries: MinHeap<TTLEntry> = MinHeap::new();
     let thread_pool = ThreadPool::new(5);
-    let listener = TcpListener::bind("127.0.0.1:6969")?;
-    eprintln!("Server is listening on the  port: 6969");
+    let listener = TcpListener::bind(&bind_address)?;
+    eprintln!("Server is listening on: {bind_address}");
     listener.set_nonblocking(true)?;
     let listener_fd = listener.as_raw_fd();
     loop {
-        let mut fds: Vec<PollFd> = vec![PollFd {
-            fd: listener_fd,
-            events: POLLIN,
-            revents: 0,
-        }];
+        if SHUTDOWN.load(Ordering::SeqCst) {
+            eprintln!("shutting down");
+            break;
+        }
+
+        let mut fds: Vec<PollFd> = vec![
+            PollFd {
+                fd: listener_fd,
+                events: POLLIN,
+                revents: 0,
+            },
+            PollFd {
+                fd: read_wake.as_raw_fd(),
+                events: POLLIN,
+                revents: 0,
+            },
+        ];
 
         for (key, client) in connection_map.iter() {
             let events: i16;
@@ -95,7 +113,10 @@ fn main() -> std::io::Result<()> {
         match poll_fds(&mut fds, next_timeout_ms(&idles, &ttl_entries)) {
             Ok(_) => {}
             Err(e) => {
-                eprintln!("Err occured while  calling poll: {e}");
+                if e.kind() != std::io::ErrorKind::Interrupted {
+                    eprintln!("Err occured while  calling poll: {e}");
+                }
+
                 continue;
             }
         }
@@ -103,8 +124,19 @@ fn main() -> std::io::Result<()> {
         if fds[0].revents & POLLIN != 0 {
             accept_connection(&listener, &mut idles, &mut connection_map)
         }
+        if fds[1].revents & POLLIN != 0 {
+            let mut buffer = [0u8; 16];
+            loop {
+                match read_wake.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        }
 
-        for entry in &fds[1..] {
+        for entry in &fds[2..] {
             handle_events(
                 entry,
                 &mut idles,
@@ -122,6 +154,7 @@ fn main() -> std::io::Result<()> {
             &thread_pool,
         );
     }
+    Ok(())
 }
 
 fn accept_connection(
