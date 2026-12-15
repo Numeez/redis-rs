@@ -50,6 +50,7 @@ pub enum Command {
         key: Vec<u8>,
     },
     Keys,
+    Ping,
 }
 
 pub fn parse_command(mut data: Vec<Vec<u8>>) -> std::io::Result<Command> {
@@ -76,6 +77,7 @@ pub fn parse_command(mut data: Vec<Vec<u8>>) -> std::io::Result<Command> {
             key: data.pop().unwrap(),
         }),
         (b"keys", 1) => Ok(Command::Keys),
+        (b"ping", 1) => Ok(Command::Ping),
         (b"zadd", 4) => {
             let name = parse_name(data.pop().unwrap())?;
             let score = parse_score(&data.pop().unwrap())?;
@@ -151,6 +153,9 @@ pub fn execute(
             Some(Value::ZSet(_)) => out_error(output_buffer, ERR_UNKNOWN, b"expect string"),
             None => out_nil(output_buffer),
         },
+        Command::Ping => {
+            protocol::out_str(output_buffer, b"PONG");
+        }
         Command::Del { key } => {
             let val: i64;
             let removed = execute_del(store, key);
