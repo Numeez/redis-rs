@@ -2,7 +2,7 @@ use std::{
     fs::{self, File},
     io::{
         self,
-        ErrorKind::{self, Other},
+        ErrorKind::{self},
         Read, Write,
     },
     path::Path,
@@ -69,7 +69,7 @@ pub fn load_snapshot(path: &Path) -> io::Result<Option<(HMap, MinHeap<TTLEntry>)
         return Err(io::Error::other("invalid magic number"));
     }
     cursor.read_exact(&mut buffer)?;
-    if &buffer != &VERSION.to_le_bytes() {
+    if buffer != VERSION.to_le_bytes() {
         return Err(io::Error::other("invalid version"));
     }
     let mut marker = [0u8; 1];

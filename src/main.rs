@@ -116,12 +116,11 @@ fn main() -> std::io::Result<()> {
         ];
 
         for (key, client) in connection_map.iter() {
-            let events: i16;
-            if !client.output_buffer.is_empty() {
-                events = POLLOUT;
+            let events: i16 = if !client.output_buffer.is_empty() {
+                POLLOUT
             } else {
-                events = POLLIN;
-            }
+                POLLIN
+            };
             fds.push(PollFd {
                 fd: *key,
                 events,

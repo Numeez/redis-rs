@@ -164,14 +164,13 @@ pub fn execute(
             protocol::out_str(output_buffer, b"PONG");
         }
         Command::Del { key } => {
-            let val: i64;
             let removed = execute_del(store, key);
-            if removed.is_some() {
-                drop_value(removed.unwrap(), thread_pool);
-                val = 1;
+            let val: i64 = if let Some(data) = removed {
+                drop_value(data, thread_pool);
+                1
             } else {
-                val = 0;
-            }
+                0
+            };
             protocol::out_int(output_buffer, val);
         }
         Command::Keys => {
@@ -231,11 +230,7 @@ pub fn execute(
             match node {
                 None => out_int(output_buffer, 0),
                 Some(val) => {
-                    if val.deadline.is_some() {
-                        val.deadline = Some(dead_line);
-                    } else {
-                        val.deadline = Some(dead_line);
-                    }
+                    val.deadline = Some(dead_line);
                     let entry = TTLEntry::new(key, dead_line);
                     ttl_entries.insert(entry);
                     out_int(output_buffer, 1);

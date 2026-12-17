@@ -31,7 +31,7 @@ pub fn setup() -> std::io::Result<(UnixStream, UnixStream)> {
     write_stream.set_nonblocking(true)?;
     WAKE_FD.store(write_stream.as_raw_fd(), Ordering::SeqCst);
     for signum in [SIGINT, SIGTERM] {
-        let result = unsafe { signal(signum, on_signal as usize) };
+        let result = unsafe { signal(signum, on_signal as extern "C" fn(i32) as usize) };
         if result == SIG_ERR {
             return Err(std::io::Error::last_os_error());
         }

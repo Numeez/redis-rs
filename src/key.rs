@@ -45,10 +45,7 @@ impl Eq for Key {}
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
         let result = self.cmp(other);
-        match result {
-            std::cmp::Ordering::Equal => true,
-            _ => false,
-        }
+        matches!(result, std::cmp::Ordering::Equal)
     }
 }
 

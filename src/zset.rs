@@ -37,7 +37,7 @@ impl ZSet {
         buf.extend_from_slice(&(self.len() as u32).to_le_bytes());
         for (name, score) in &self.scores {
             buf.extend_from_slice(&(name.len() as u32).to_le_bytes());
-            buf.extend_from_slice(&name.as_bytes());
+            buf.extend_from_slice(name.as_bytes());
             buf.extend_from_slice(&score.to_le_bytes());
         }
     }
