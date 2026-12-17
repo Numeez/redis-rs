@@ -7,6 +7,7 @@ mod operation;
 mod poll;
 mod protocol;
 mod signal;
+mod snapshot;
 mod threadpool;
 mod zset;
 
@@ -15,6 +16,7 @@ use std::{
     io::{ErrorKind, Read, Write},
     net::{TcpListener, TcpStream},
     os::fd::{AsRawFd, RawFd},
+    path::Path,
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
@@ -28,6 +30,7 @@ use crate::{
     min_heap::MinHeap,
     poll::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, poll_fds},
     signal::SHUTDOWN,
+    snapshot::{load_snapshot, save_snapshot},
     threadpool::{ThreadPool, drop_value},
 };
 
@@ -71,10 +74,25 @@ fn main() -> std::io::Result<()> {
     let (mut read_wake, _write_wake) = signal::setup()?;
     let mut connection_map: HashMap<RawFd, Client> = HashMap::new();
     let mut idles: VecDeque<(Instant, RawFd)> = VecDeque::new();
-    let mut store = hash::HMap::new(4);
-    let mut ttl_entries: MinHeap<TTLEntry> = MinHeap::new();
     let thread_pool = ThreadPool::new(5);
+    let data_dir = std::env::var("REDIS_RS_DATA_DIR").unwrap_or_else(|_| ".".to_string());
+    let snapshot_path = std::path::Path::new(&data_dir).join("dump.rrdb");
+    let (mut store, mut ttl_entries) = match load_snapshot(&snapshot_path)? {
+        Some(loaded) => {
+            eprintln!(
+                "loaded {} keys from {}",
+                loaded.0.len(),
+                snapshot_path.display()
+            );
+            loaded
+        }
+        None => {
+            eprintln!("no snapshot at {}, starting empty", snapshot_path.display());
+            (HMap::new(4), MinHeap::new())
+        }
+    };
     let listener = TcpListener::bind(&bind_address)?;
+
     eprintln!("Server is listening on: {bind_address}");
     listener.set_nonblocking(true)?;
     let listener_fd = listener.as_raw_fd();
@@ -143,6 +161,7 @@ fn main() -> std::io::Result<()> {
                 &mut connection_map,
                 &mut ttl_entries,
                 &mut store,
+                &snapshot_path,
                 &thread_pool,
             )
         }
@@ -153,6 +172,10 @@ fn main() -> std::io::Result<()> {
             &mut connection_map,
             &thread_pool,
         );
+    }
+    match save_snapshot(&store, &snapshot_path) {
+        Ok(()) => eprintln!("saved {} keys to {}", store.len(), snapshot_path.display()),
+        Err(e) => eprintln!("failed to save snapshot: {e}"),
     }
     Ok(())
 }
@@ -191,6 +214,7 @@ fn handle_events(
     connection_map: &mut HashMap<RawFd, Client>,
     ttl_entries: &mut MinHeap<TTLEntry>,
     store: &mut HMap,
+    snapshot_path: &Path,
     thread_pool: &ThreadPool,
 ) {
     if entry.revents & POLLIN != 0
@@ -218,7 +242,14 @@ fn handle_events(
                             break;
                         }
                         if client.input_buffer.len() >= 4 + length {
-                            handle_request(client, length, ttl_entries, store, thread_pool);
+                            handle_request(
+                                client,
+                                length,
+                                ttl_entries,
+                                store,
+                                snapshot_path,
+                                thread_pool,
+                            );
                         } else {
                             break;
                         }
@@ -290,6 +321,7 @@ fn handle_request(
     length: usize,
     ttl_entries: &mut MinHeap<TTLEntry>,
     store: &mut HMap,
+    snapshot_path: &Path,
     thread_pool: &ThreadPool,
 ) {
     let header = response_start(&mut client.output_buffer);
@@ -298,6 +330,7 @@ fn handle_request(
         &mut client.output_buffer,
         ttl_entries,
         store,
+        snapshot_path,
         thread_pool,
     );
     response_end(&mut client.output_buffer, header);
@@ -309,6 +342,7 @@ fn process_request(
     out: &mut Buffer,
     ttl_entries: &mut MinHeap<TTLEntry>,
     store: &mut HMap,
+    snapshot_path: &Path,
     thread_pool: &ThreadPool,
 ) {
     let args = match parse_client_request(payload) {
@@ -325,7 +359,7 @@ fn process_request(
             return;
         }
     };
-    operation::execute(out, cmd, ttl_entries, store, thread_pool);
+    operation::execute(out, cmd, ttl_entries, store, snapshot_path, thread_pool);
 }
 
 fn next_timeout_ms(idles: &VecDeque<(Instant, RawFd)>, ttl_entries: &MinHeap<TTLEntry>) -> i32 {

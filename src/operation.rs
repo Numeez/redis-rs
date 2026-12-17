@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use crate::{
     buffer::Buffer,
@@ -6,6 +9,7 @@ use crate::{
     key::TTLEntry,
     min_heap::MinHeap,
     protocol::{self, ERR_UNKNOWN, out_arr, out_dbl, out_error, out_int, out_nil, out_str},
+    snapshot::save_snapshot,
     threadpool::{ThreadPool, drop_value},
     zset::ZSet,
 };
@@ -50,6 +54,7 @@ pub enum Command {
         key: Vec<u8>,
     },
     Keys,
+    Save,
     Ping,
 }
 
@@ -78,6 +83,7 @@ pub fn parse_command(mut data: Vec<Vec<u8>>) -> std::io::Result<Command> {
         }),
         (b"keys", 1) => Ok(Command::Keys),
         (b"ping", 1) => Ok(Command::Ping),
+        (b"save", 1) => Ok(Command::Save),
         (b"zadd", 4) => {
             let name = parse_name(data.pop().unwrap())?;
             let score = parse_score(&data.pop().unwrap())?;
@@ -139,6 +145,7 @@ pub fn execute(
     cmd: Command,
     ttl_entries: &mut MinHeap<TTLEntry>,
     store: &mut hash::HMap,
+    snapshot_path: &Path,
     thread_pool: &ThreadPool,
 ) {
     match cmd {
@@ -249,6 +256,16 @@ pub fn execute(
                 },
             }
         }
+        Command::Save => match save_snapshot(store, snapshot_path) {
+            Ok(_) => {
+                out_nil(output_buffer);
+            }
+            Err(e) => out_error(
+                output_buffer,
+                protocol::ERR_UNKNOWN,
+                format!("save failed: {e}").as_bytes(),
+            ),
+        },
     }
 }
 

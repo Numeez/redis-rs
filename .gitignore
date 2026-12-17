@@ -1,2 +1,5 @@
 /target
 /ttl_results.txt
+*.rrdb
+*.rrdb.tmp
+profile.json*

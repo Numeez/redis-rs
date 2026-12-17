@@ -1,9 +1,18 @@
-use std::{time::Instant, vec};
+use std::{
+    time::{Instant, SystemTime, UNIX_EPOCH},
+    vec,
+};
 
 use crate::zset::ZSet;
 
 const P: u64 = 0x100000001b3u64;
 const MAX_LOAD_FACTOR: usize = 8;
+
+pub const TYPE_STR: u8 = 0;
+pub const TYPE_ZSET: u8 = 1;
+
+pub const ENTRY: u8 = 0x00;
+pub const EOF: u8 = 0xFF;
 
 #[derive(Debug)]
 pub enum Value {
@@ -25,6 +34,11 @@ impl HMap {
             migration_pos: 0,
         }
     }
+    pub fn encode(&self, buf: &mut Vec<u8>) {
+        self.newer.encode(buf);
+        self.older.encode(buf);
+    }
+
     pub fn look_up(&mut self, key: &[u8]) -> Option<&Value> {
         self.rehashing();
         let hash = hash(key);
@@ -155,6 +169,16 @@ impl Table {
             size: 0,
         }
     }
+    fn encode(&self, buf: &mut Vec<u8>) {
+        for entry in &self.slots {
+            let mut cur = entry;
+            while let Some(node) = cur {
+                buf.push(ENTRY);
+                node.encode(buf);
+                cur = &node.next;
+            }
+        }
+    }
     pub fn insert(&mut self, mut node: Box<Node>) {
         let i = node.h_code as usize & self.mask;
         node.next = self.slots[i].take();
@@ -277,6 +301,34 @@ pub struct Node {
     pub deadline: Option<Instant>,
     next: Option<Box<Node>>,
 }
+impl Node {
+    pub fn encode(&self, buf: &mut Vec<u8>) {
+        buf.extend_from_slice(&(self.key.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&self.key);
+        let expire_at: i64 = match self.deadline {
+            Some(deadline) => to_unix_ms(&deadline),
+            None => -1,
+        };
+        buf.extend_from_slice(&expire_at.to_le_bytes());
+        self.val.encode(buf)
+    }
+}
+
+impl Value {
+    pub fn encode(&self, buf: &mut Vec<u8>) {
+        match self {
+            Self::Str(str_value) => {
+                buf.push(TYPE_STR);
+                buf.extend_from_slice(&(str_value.len() as u32).to_le_bytes());
+                buf.extend_from_slice(str_value);
+            }
+            Self::ZSet(zset_val) => {
+                buf.push(TYPE_ZSET);
+                zset_val.encode(buf);
+            }
+        };
+    }
+}
 
 pub fn hash(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -286,4 +338,13 @@ pub fn hash(bytes: &[u8]) -> u64 {
     }
 
     h
+}
+
+fn to_unix_ms(deadline: &Instant) -> i64 {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let expires_at = SystemTime::now() + remaining;
+    expires_at
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
