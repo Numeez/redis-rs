@@ -19,6 +19,7 @@ Added to the book-based core:
 - **Snapshot persistence:** a versioned, checksummed binary format; crash-safe writes (temp file, `fsync`, atomic rename); TTLs survive restarts
 - **Graceful shutdown:** `SIGTERM` and `SIGINT` are handled through a self-pipe in the `poll` loop, so the server saves its data and exits immediately instead of waiting to be killed
 - **Configuration through environment variables**, ready for containers
+- **A small Docker image** (about 98 MB) that runs as a non-root user
 - **`ping` and `save` commands**
  
 ## Quick start
@@ -38,12 +39,23 @@ cargo build --release
  
 Stop the server with Ctrl+C: it saves a snapshot to `./dump.rrdb` and loads it again on the next start.
  
+## Running with Docker
+
+```bash
+docker build -t redis-rs .
+docker run -d --name redis-rs -p 6969:6969 -v redis-data:/data redis-rs
+```
+
+The image is a multi-stage build (about 98 MB), runs as a non-root user, and stores its snapshot in `/data`. Mount a volume there so data survives the container being removed. `docker stop` triggers a graceful shutdown that saves the snapshot.
+
+If you change `REDIS_RS_DATA_DIR`, keep it under `/data` (for example `/data/snapshots`): it's the only directory the server's user can write to.
+
 ## Configuration
  
 | Variable | Default | Meaning |
 |---|---|---|
 | `REDIS_RS_BIND` | `127.0.0.1:6969` | Address and port to listen on. Use `0.0.0.0:6969` to accept connections from other machines or containers. |
-| `REDIS_RS_DATA_DIR` | `.` | Directory for the snapshot file `dump.rrdb`. The directory must already exist. |
+| `REDIS_RS_DATA_DIR` | `.` | Directory for the snapshot file `dump.rrdb`. Created at startup if it doesn't exist. |
  
 ```bash
 REDIS_RS_BIND=0.0.0.0:7000 REDIS_RS_DATA_DIR=/var/lib/redis-rs ./target/release/redis-rs
