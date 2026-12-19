@@ -50,6 +50,34 @@ The image is a multi-stage build (about 98 MB), runs as a non-root user, and sto
 
 If you change `REDIS_RS_DATA_DIR`, keep it under `/data` (for example `/data/snapshots`): it's the only directory the server's user can write to.
 
+## Running on Kubernetes (kind)
+
+Manifests are in `deploy/k8s/`: a Deployment, a PersistentVolumeClaim and a Service.
+
+```bash
+kind create cluster --name redis-rs
+docker build -t redis-rs:slim .
+kind load docker-image redis-rs:slim --name redis-rs
+kubectl apply -f deploy/k8s/
+kubectl get pods
+```
+
+Connect from your machine:
+
+```bash
+kubectl port-forward svc/redis-rs 6969:6969 9001:9001
+curl localhost:9001/metrics
+```
+
+What the setup covers:
+- **Persistence**: `/data` is a PVC, so snapshots survive pod restarts.
+  On `kubectl delete pod`, SIGTERM triggers a final save and the new pod loads it.
+- **Health checks**: readiness and liveness probes on `GET /healthz` (metrics port).
+- **Resources**: requests of 100m CPU and 64Mi memory, and a 256Mi memory limit.
+  There's no CPU limit, so the single-threaded event loop isn't throttled.
+- **Service**: other pods in the cluster reach it at `redis-rs:6969`.
+
+
 ## Configuration
  
 | Variable | Default | Meaning |
