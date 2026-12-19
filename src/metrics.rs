@@ -1,4 +1,4 @@
-use crate::operation::Command;
+use crate::{operation::Command, route::route};
 use std::{
     fmt::{Display, Write as _},
     io::{Read, Write},
@@ -160,7 +160,7 @@ pub fn serve_metrics_request(
     stream.set_write_timeout(Some(Duration::from_millis(100)))?;
     let request = read_request(&mut stream)?;
     let request = String::from_utf8_lossy(&request);
-    let (status, body) = route(&request, &metrics.text(clients, keys));
+    let (status, body) = route(&request, &metrics, clients, keys);
     let response = format!(
         "HTTP/1.1 {status}\r\n\
              Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n\
@@ -175,26 +175,10 @@ pub fn serve_metrics_request(
 
     Ok(())
 }
-fn route(request: &str, metrics_text: &str) -> (&'static str, String) {
-    let first_line = request.split("\r\n").next().unwrap_or("");
-    let mut parts = first_line.split(' ');
-    let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("");
-    let version = parts.next().unwrap_or("");
 
-    if method.is_empty() || path.is_empty() || !version.starts_with("HTTP/") {
-        return ("400 Bad Request", "bad request\n".to_string());
-    }
-    if method != "GET" {
-        return ("405 Method Not Allowed", "method not allowed\n".to_string());
-    }
-    let path = path.split('?').next().unwrap_or("");
-    if path != "/metrics" {
-        return ("404 Not Found", "not found\n".to_string());
-    }
-    ("200 OK", metrics_text.to_string())
+pub fn get_metrics(metrics: &Metrics, clients: usize, keys: usize) -> (&'static str, String) {
+    ("200 OK", metrics.text(clients, keys))
 }
-
 fn read_request(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
     let mut request = Vec::new();
     let mut chunk = [0u8; 1024];

@@ -1,0 +1,63 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-rs
+
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis-rs
+  template:
+    spec:
+      containers:
+        - image: redis-rs:slim
+          name: redis-rs
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: redis
+              containerPort: 6969
+            - name: metrics
+              containerPort: 9001
+          env:
+            - name: REDIS_RS_BIND
+              value: "0.0.0.0:6969"
+            - name: REDIS_RS_METRICS_BIND
+              value: "0.0.0.0:9001"
+            - name: REDIS_RS_DATA_DIR
+              value: "/data"
+
+          volumeMounts:
+            - name: redis-volume
+              mountPath: /data
+
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            periodSeconds: 10
+
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            periodSeconds: 10
+            failureThreshold: 3
+
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+            
+            
+      volumes:
+        - name: redis-volume
+          persistentVolumeClaim:
+            claimName: redis-rs-data
+
+
+    metadata:
+      labels:
+        app: redis-rs

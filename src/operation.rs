@@ -7,7 +7,7 @@ use crate::{
     buffer::Buffer,
     hash::{self, Value},
     key::TTLEntry,
-    metrics::{self, Metrics},
+    metrics::Metrics,
     min_heap::MinHeap,
     protocol::{self, ERR_UNKNOWN, out_arr, out_dbl, out_error, out_int, out_nil, out_str},
     snapshot::save_snapshot,
