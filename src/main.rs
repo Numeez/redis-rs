@@ -2,6 +2,7 @@ mod avl;
 mod buffer;
 mod hash;
 mod key;
+mod metrics;
 mod min_heap;
 mod operation;
 mod poll;
@@ -27,6 +28,7 @@ use crate::{
     buffer::{Buffer, response_end, response_start},
     hash::HMap,
     key::TTLEntry,
+    metrics::{Metrics, serve_metrics_request},
     min_heap::MinHeap,
     poll::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, poll_fds},
     signal::SHUTDOWN,
@@ -71,12 +73,15 @@ impl Client {
 fn main() -> std::io::Result<()> {
     let bind_address =
         std::env::var("REDIS_RS_BIND").unwrap_or_else(|_| "127.0.0.1:6969".to_string());
+    let metrics_bind_address =
+        std::env::var("REDIS_RS_METRICS_BIND").unwrap_or_else(|_| "127.0.0.1:9001".to_string());
     let (mut read_wake, _write_wake) = signal::setup()?;
     let mut connection_map: HashMap<RawFd, Client> = HashMap::new();
     let mut idles: VecDeque<(Instant, RawFd)> = VecDeque::new();
     let thread_pool = ThreadPool::new(5);
     let data_dir = std::env::var("REDIS_RS_DATA_DIR").unwrap_or_else(|_| ".".to_string());
     let snapshot_path = std::path::Path::new(&data_dir).join("dump.rrdb");
+    let mut metrics = Metrics::new();
     let (mut store, mut ttl_entries) = match load_snapshot(&snapshot_path)? {
         Some(loaded) => {
             eprintln!(
@@ -92,10 +97,15 @@ fn main() -> std::io::Result<()> {
         }
     };
     let listener = TcpListener::bind(&bind_address)?;
+    let metrics_listener = TcpListener::bind(&metrics_bind_address)?;
 
     eprintln!("Server is listening on: {bind_address}");
     listener.set_nonblocking(true)?;
+    metrics_listener.set_nonblocking(true)?;
     let listener_fd = listener.as_raw_fd();
+    let metrics_listener_fd = metrics_listener.as_raw_fd();
+    eprintln!("Metrics are served on: {metrics_bind_address}");
+
     loop {
         if SHUTDOWN.load(Ordering::SeqCst) {
             eprintln!("shutting down");
@@ -110,6 +120,11 @@ fn main() -> std::io::Result<()> {
             },
             PollFd {
                 fd: read_wake.as_raw_fd(),
+                events: POLLIN,
+                revents: 0,
+            },
+            PollFd {
+                fd: metrics_listener_fd,
                 events: POLLIN,
                 revents: 0,
             },
@@ -139,7 +154,7 @@ fn main() -> std::io::Result<()> {
         }
 
         if fds[0].revents & POLLIN != 0 {
-            accept_connection(&listener, &mut idles, &mut connection_map)
+            accept_connection(&listener, &mut idles, &mut metrics, &mut connection_map)
         }
         if fds[1].revents & POLLIN != 0 {
             let mut buffer = [0u8; 16];
@@ -153,7 +168,30 @@ fn main() -> std::io::Result<()> {
             }
         }
 
-        for entry in &fds[2..] {
+        if fds[2].revents & POLLIN != 0 {
+            loop {
+                match metrics_listener.accept() {
+                    Ok((stream, address)) => {
+                        eprintln!("metrics request from {address}");
+                        if let Err(e) = serve_metrics_request(
+                            stream,
+                            connection_map.len(),
+                            store.len(),
+                            &metrics,
+                        ) {
+                            eprintln!("metrics request from {address} failed: {e}");
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(e) => {
+                        eprintln!("metrics accept error: {e}");
+                        break;
+                    }
+                }
+            }
+        }
+
+        for entry in &fds[3..] {
             handle_events(
                 entry,
                 &mut idles,
@@ -161,6 +199,7 @@ fn main() -> std::io::Result<()> {
                 &mut ttl_entries,
                 &mut store,
                 &snapshot_path,
+                &mut metrics,
                 &thread_pool,
             )
         }
@@ -169,12 +208,19 @@ fn main() -> std::io::Result<()> {
             &mut store,
             &mut ttl_entries,
             &mut connection_map,
+            &mut metrics,
             &thread_pool,
         );
     }
     match save_snapshot(&store, &snapshot_path) {
-        Ok(()) => eprintln!("saved {} keys to {}", store.len(), snapshot_path.display()),
-        Err(e) => eprintln!("failed to save snapshot: {e}"),
+        Ok(()) => {
+            eprintln!("saved {} keys to {}", store.len(), snapshot_path.display());
+            metrics.record_save(true);
+        }
+        Err(e) => {
+            eprintln!("failed to save snapshot: {e}");
+            metrics.record_save(false);
+        }
     }
     Ok(())
 }
@@ -182,12 +228,14 @@ fn main() -> std::io::Result<()> {
 fn accept_connection(
     listener: &TcpListener,
     idles: &mut VecDeque<(Instant, RawFd)>,
+    metrics: &mut Metrics,
     connection_map: &mut HashMap<RawFd, Client>,
 ) {
     loop {
         match listener.accept() {
             Ok((stream, address)) => {
                 eprintln!("Client with addr: {address} connected");
+                metrics.record_connection();
                 if let Err(err) = stream.set_nonblocking(true) {
                     eprintln!("Error occured while setting non blocking stream: {err}");
                     continue;
@@ -214,6 +262,7 @@ fn handle_events(
     ttl_entries: &mut MinHeap<TTLEntry>,
     store: &mut HMap,
     snapshot_path: &Path,
+    metrics: &mut Metrics,
     thread_pool: &ThreadPool,
 ) {
     if entry.revents & POLLIN != 0
@@ -247,6 +296,7 @@ fn handle_events(
                                 ttl_entries,
                                 store,
                                 snapshot_path,
+                                metrics,
                                 thread_pool,
                             );
                         } else {
@@ -321,6 +371,7 @@ fn handle_request(
     ttl_entries: &mut MinHeap<TTLEntry>,
     store: &mut HMap,
     snapshot_path: &Path,
+    metrics: &mut Metrics,
     thread_pool: &ThreadPool,
 ) {
     let header = response_start(&mut client.output_buffer);
@@ -330,6 +381,7 @@ fn handle_request(
         ttl_entries,
         store,
         snapshot_path,
+        metrics,
         thread_pool,
     );
     response_end(&mut client.output_buffer, header);
@@ -342,11 +394,13 @@ fn process_request(
     ttl_entries: &mut MinHeap<TTLEntry>,
     store: &mut HMap,
     snapshot_path: &Path,
+    metrics: &mut Metrics,
     thread_pool: &ThreadPool,
 ) {
     let args = match parse_client_request(payload) {
         Ok(args) => args,
         Err(e) => {
+            metrics.record_error();
             protocol::out_error(out, protocol::ERR_UNKNOWN, e.to_string().as_bytes());
             return;
         }
@@ -354,11 +408,21 @@ fn process_request(
     let cmd = match operation::parse_command(args) {
         Ok(cmd) => cmd,
         Err(e) => {
+            metrics.record_error();
             protocol::out_error(out, protocol::ERR_UNKNOWN, e.to_string().as_bytes());
             return;
         }
     };
-    operation::execute(out, cmd, ttl_entries, store, snapshot_path, thread_pool);
+    metrics.record_command(&cmd);
+    operation::execute(
+        out,
+        cmd,
+        ttl_entries,
+        store,
+        snapshot_path,
+        metrics,
+        thread_pool,
+    );
 }
 
 fn next_timeout_ms(idles: &VecDeque<(Instant, RawFd)>, ttl_entries: &MinHeap<TTLEntry>) -> i32 {
@@ -383,6 +447,7 @@ fn process_timers(
     store: &mut HMap,
     ttl_entries: &mut MinHeap<TTLEntry>,
     connection_map: &mut HashMap<RawFd, Client>,
+    metrics: &mut Metrics,
     thread_pool: &ThreadPool,
 ) {
     let now = Instant::now();
@@ -409,6 +474,7 @@ fn process_timers(
                     .is_some_and(|n| n.deadline == Some(val.deadline));
                 if current {
                     if let Some(value) = store.remove(&val.key) {
+                        metrics.record_expired_key();
                         drop_value(value, thread_pool);
                     }
                     eprintln!("Key: {} expired", String::from_utf8_lossy(&val.key));

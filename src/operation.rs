@@ -7,6 +7,7 @@ use crate::{
     buffer::Buffer,
     hash::{self, Value},
     key::TTLEntry,
+    metrics::{self, Metrics},
     min_heap::MinHeap,
     protocol::{self, ERR_UNKNOWN, out_arr, out_dbl, out_error, out_int, out_nil, out_str},
     snapshot::save_snapshot,
@@ -146,6 +147,7 @@ pub fn execute(
     ttl_entries: &mut MinHeap<TTLEntry>,
     store: &mut hash::HMap,
     snapshot_path: &Path,
+    metrics: &mut Metrics,
     thread_pool: &ThreadPool,
 ) {
     match cmd {
@@ -157,7 +159,10 @@ pub fn execute(
         }
         Command::Get { key } => match execute_get(store, key) {
             Some(Value::Str(val)) => out_str(output_buffer, val),
-            Some(Value::ZSet(_)) => out_error(output_buffer, ERR_UNKNOWN, b"expect string"),
+            Some(Value::ZSet(_)) => {
+                out_error(output_buffer, ERR_UNKNOWN, b"expect string");
+                metrics.record_error();
+            }
             None => out_nil(output_buffer),
         },
         Command::Ping => {
@@ -191,12 +196,18 @@ pub fn execute(
                     let added = zset.add(&name, score);
                     out_int(output_buffer, added as i64);
                 }
-                _ => out_error(output_buffer, ERR_UNKNOWN, b"expect zset"),
+                _ => {
+                    out_error(output_buffer, ERR_UNKNOWN, b"expect zset");
+                    metrics.record_error();
+                }
             }
         }
         Command::ZRem { key, name } => match store.look_up_mut(&key) {
             Some(Value::ZSet(zset)) => out_int(output_buffer, zset.remove(&name) as i64),
-            Some(_) => out_error(output_buffer, ERR_UNKNOWN, b"expect zset"),
+            Some(_) => {
+                out_error(output_buffer, ERR_UNKNOWN, b"expect zset");
+                metrics.record_error();
+            }
             None => out_int(output_buffer, 0),
         },
         Command::ZScore { key, name } => match store.look_up(&key) {
@@ -204,7 +215,10 @@ pub fn execute(
                 Some(score) => out_dbl(output_buffer, score),
                 None => out_nil(output_buffer),
             },
-            Some(_) => out_error(output_buffer, ERR_UNKNOWN, b"expect zset"),
+            Some(_) => {
+                out_error(output_buffer, ERR_UNKNOWN, b"expect zset");
+                metrics.record_error();
+            }
             None => out_nil(output_buffer),
         },
         Command::ZQuery {
@@ -222,7 +236,10 @@ pub fn execute(
                     out_dbl(output_buffer, k.score());
                 }
             }
-            Some(_) => out_error(output_buffer, ERR_UNKNOWN, b"expect zset"),
+            Some(_) => {
+                out_error(output_buffer, ERR_UNKNOWN, b"expect zset");
+                metrics.record_error();
+            }
             None => out_arr(output_buffer, 0),
         },
         Command::Pexpire { key, dead_line } => {
@@ -251,16 +268,21 @@ pub fn execute(
                 },
             }
         }
-        Command::Save => match save_snapshot(store, snapshot_path) {
-            Ok(_) => {
-                out_nil(output_buffer);
+        Command::Save => {
+            let result = save_snapshot(store, snapshot_path);
+            metrics.record_save(result.is_ok());
+            match result {
+                Ok(()) => out_nil(output_buffer),
+                Err(e) => {
+                    out_error(
+                        output_buffer,
+                        ERR_UNKNOWN,
+                        format!("save failed: {e}").as_bytes(),
+                    );
+                    metrics.record_error();
+                }
             }
-            Err(e) => out_error(
-                output_buffer,
-                protocol::ERR_UNKNOWN,
-                format!("save failed: {e}").as_bytes(),
-            ),
-        },
+        }
     }
 }
 
