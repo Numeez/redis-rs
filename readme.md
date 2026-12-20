@@ -52,14 +52,21 @@ If you change `REDIS_RS_DATA_DIR`, keep it under `/data` (for example `/data/sna
 
 ## Running on Kubernetes (kind)
 
-Manifests are in `deploy/k8s/`: a Deployment, a PersistentVolumeClaim and a Service.
+Manifests are in `deploy/k8s/`:
+
+| File | Purpose |
+|---|---|
+| `statefulset.yaml` | One pod, `redis-rs-0`, with its own volume from `volumeClaimTemplates` |
+| `headless-service.yaml` | `redis-rs-headless` (`clusterIP: None`), a stable DNS name per pod |
+| `service.yaml` | `redis-rs`, used by clients and Prometheus |
+| `servicemonitor.yaml` | Tells the Prometheus Operator to scrape `/metrics` |
 
 ```bash
 kind create cluster --name redis-rs
 docker build -t redis-rs:slim .
 kind load docker-image redis-rs:slim --name redis-rs
 kubectl apply -f deploy/k8s/
-kubectl get pods
+kubectl get pods,pvc,svc
 ```
 
 Connect from your machine:
@@ -69,14 +76,49 @@ kubectl port-forward svc/redis-rs 6969:6969 9001:9001
 curl localhost:9001/metrics
 ```
 
-What the setup covers:
-- **Persistence**: `/data` is a PVC, so snapshots survive pod restarts.
-  On `kubectl delete pod`, SIGTERM triggers a final save and the new pod loads it.
+### Why a StatefulSet and not a Deployment
+
+- **No overlap on restart.** A Deployment's rolling update starts the new pod before the old one stops,
+  so for a few seconds two servers could write the same `dump.rrdb`. A StatefulSet stops the old pod first.
+- **Stable identity.** The pod is always `redis-rs-0`, reachable at
+  `redis-rs-0.redis-rs-headless.default.svc.cluster.local`, which is the address replication would use.
+- **Storage per pod.** `volumeClaimTemplates` creates `redis-volume-redis-rs-0`, and the same pod
+  always gets the same volume back. Scaling up would give each replica its own disk.
+
+### What the setup covers
+
+- **Persistence**: `/data` is a persistent volume. On pod deletion, SIGTERM triggers a final save
+  and the replacement pod loads it.
 - **Health checks**: readiness and liveness probes on `GET /healthz` (metrics port).
 - **Resources**: requests of 100m CPU and 64Mi memory, and a 256Mi memory limit.
   There's no CPU limit, so the single-threaded event loop isn't throttled.
-- **Service**: other pods in the cluster reach it at `redis-rs:6969`.
 
+### Monitoring
+
+Prometheus and Grafana come from the
+[kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack) chart:
+
+```bash
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm install monitoring prometheus-community/kube-prometheus-stack -n monitoring --create-namespace
+kubectl apply -f deploy/k8s/servicemonitor.yaml
+```
+
+A Grafana dashboard (ops/sec, commands by type, clients, keys, errors, memory, CPU) is in
+`deploy/grafana/redis-rs-dashboard.json`. Import it with **Dashboards → New → Import**.
+
+### Benchmark inside the cluster
+
+`deploy/bench/rrbench-job.yaml` runs [rrbench](https://github.com/Numeez/rrclient/tree/main/cmd/rrbench)
+as a Kubernetes Job against `redis-rs:6969`:
+
+```bash
+kubectl apply -f deploy/bench/rrbench-job.yaml
+kubectl logs job/redis-rs-bench
+```
+
+Don't load-test through `kubectl port-forward`: the same benchmark measured
+17,654 ops/s through the tunnel and 230,672 ops/s inside the cluster.
 
 ## Configuration
  
@@ -84,6 +126,7 @@ What the setup covers:
 |---|---|---|
 | `REDIS_RS_BIND` | `127.0.0.1:6969` | Address and port to listen on. Use `0.0.0.0:6969` to accept connections from other machines or containers. |
 | `REDIS_RS_DATA_DIR` | `.` | Directory for the snapshot file `dump.rrdb`. Created at startup if it doesn't exist. |
+| `REDIS_RS_METRICS_BIND` | `127.0.0.1:9001` | Address for the HTTP endpoints `GET /metrics` (Prometheus format) and `GET /healthz`. |
  
 ```bash
 REDIS_RS_BIND=0.0.0.0:7000 REDIS_RS_DATA_DIR=/var/lib/redis-rs ./target/release/redis-rs
@@ -179,6 +222,9 @@ Measured with [rrbench](https://github.com/Numeez/rrclient/tree/main/cmd/rrbench
 | `ping`, 100 connections | 180,438 | 522 µs | 1.43 ms |
 | `get`, 100 connections, 1,000 keys | 179,906 | 517 µs | 1.37 ms |
 | `get`, 100 connections, 1,000,000 keys | 157,275 | 587 µs | 1.64 ms |
+
+Inside a kind cluster (Linux, rrbench as a pod, `set`, 50 connections):
+**230,672 ops/s, p50 172 µs, p99 908 µs, p99.9 2.95 ms**, with 0 errors over 27.7 million requests.
  
 - Tail latency stays within about 3× of the median under every load: no stalls.
 - Profiling showed the server is system-call-bound: about 32% of samples in `poll` and 31% in `write`. The data structures barely show up for small keyspaces.
