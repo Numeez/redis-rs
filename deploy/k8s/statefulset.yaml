@@ -1,10 +1,12 @@
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: redis-rs
 
 spec:
+
   replicas: 1
+  serviceName: redis-rs-headless
   selector:
     matchLabels:
       app: redis-rs
@@ -50,14 +52,16 @@ spec:
               memory: 64Mi
             limits:
               memory: 256Mi
-            
-            
-      volumes:
-        - name: redis-volume
-          persistentVolumeClaim:
-            claimName: redis-rs-data
-
-
+              
     metadata:
       labels:
         app: redis-rs
+  volumeClaimTemplates:
+    - metadata:
+        name: redis-volume
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi
