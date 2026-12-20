@@ -1,0 +1,14 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: redis-rs-bench
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: rrbench
+          image: rrbench:dev
+          imagePullPolicy: IfNotPresent
+          args: [-addr, redis-rs:6969, -cmd, set, -conns, "50", -duration, 120s]
