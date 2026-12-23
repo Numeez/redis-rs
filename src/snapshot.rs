@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File},
+    fs::{self, File, create_dir_all},
     io::{
         self,
         ErrorKind::{self},
@@ -20,6 +20,9 @@ const VERSION: u32 = 1;
 const MAGIC: &[u8; 4] = b"RRDB";
 
 pub fn save_snapshot(store: &HMap, path: &Path) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        create_dir_all(dir)?;
+    }
     let bytes = encode_snapshot(store);
     let tmp = path.with_extension("rrdb.tmp");
     let mut file = File::create(&tmp)?;
