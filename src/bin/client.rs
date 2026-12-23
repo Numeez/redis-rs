@@ -11,13 +11,14 @@ pub const TAG_DBL: u8 = 4;
 pub const TAG_ARR: u8 = 5;
 
 fn main() -> std::io::Result<()> {
+    let addr = std::env::var("REDIS_RS_ADDR").unwrap_or_else(|_| "127.0.0.1:6969".to_string());
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!("usage: client <command> [args...]");
         std::process::exit(1);
     }
     let message = build_message(&args);
-    let mut stream = TcpStream::connect("127.0.0.1:6969")?;
+    let mut stream = TcpStream::connect(addr)?;
     stream.write_all(&message)?;
     let response = read_response(&mut stream)?;
     eprintln!("{response}");
